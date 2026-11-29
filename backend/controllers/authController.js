@@ -126,6 +126,25 @@ exports.googleLogin = async (req, res) => {
       }
     }
 
+    // Verify Google access token if supplied without email
+    if (token && !userEmail) {
+      try {
+        const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (userInfoRes.ok) {
+          const profile = await userInfoRes.json();
+          if (profile?.email) {
+            userEmail = profile.email;
+            userName = profile.name || userName;
+            userGoogleId = profile.sub || userGoogleId;
+          }
+        }
+      } catch (tokenErr) {
+        console.error('[Google Access Token Verification Error]', tokenErr);
+      }
+    }
+
     if (!userEmail) {
       return res.status(400).json({
         success: false,

@@ -9,7 +9,7 @@ import AdminConsole from './pages/AdminConsole';
 import RegisteredUsers from './pages/RegisteredUsers';
 import UserRegisteredDevices from './pages/UserRegisteredDevices';
 import AuthModal from './components/AuthModal';
-import { getCurrentUser } from './services/api';
+import { getCurrentUser, googleAuth } from './services/api';
 
 const VALID_PAGES = ['landing', 'profile', 'dashboard', 'models', 'history', 'devices', 'admin', 'registered-users', 'user-devices'];
 const PROTECTED_PAGES = ['profile', 'dashboard', 'models', 'history', 'devices', 'admin', 'registered-users', 'user-devices'];
@@ -114,6 +114,43 @@ function App() {
           }
         })
         .catch(() => {});
+    }
+
+    // Handle Google OAuth redirect response if access_token is present in URL hash
+    if (typeof window !== 'undefined' && window.location.hash && window.location.hash.includes('access_token=')) {
+      const hash = window.location.hash.substring(1);
+      const params = new URLSearchParams(hash);
+      const accessToken = params.get('access_token');
+      if (accessToken) {
+        fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        })
+          .then((res) => res.json())
+          .then((profile) => {
+            if (profile?.email) {
+              return googleAuth({
+                email: profile.email,
+                name: profile.name,
+                picture: profile.picture,
+                sub: profile.sub,
+                token: accessToken,
+              });
+            }
+          })
+          .then((authRes) => {
+            if (authRes?.data?.success) {
+              const { token: jwtToken, user } = authRes.data;
+              localStorage.setItem('wt_token', jwtToken);
+              localStorage.setItem('wt_user', JSON.stringify(user));
+              setCurrentUser(user);
+              window.history.replaceState({ page: 'dashboard' }, '', '/dashboard');
+              setCurrentPage('dashboard');
+            }
+          })
+          .catch((err) => {
+            console.warn('[Google OAuth URL hash handling]', err);
+          });
+      }
     }
   }, []);
 

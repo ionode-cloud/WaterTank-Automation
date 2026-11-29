@@ -26,50 +26,14 @@ const isRealClientId = (id) => {
   );
 };
 
-// Helper to ensure Google Identity Services script is loaded
-const loadGoogleGsiScript = () => {
-  return new Promise((resolve, reject) => {
-    if (typeof window !== 'undefined' && window.google?.accounts?.oauth2) {
-      return resolve(window.google);
-    }
-    const existing = document.querySelector('script[src*="accounts.google.com/gsi/client"]');
-    if (existing) {
-      if (window.google?.accounts?.oauth2) {
-        return resolve(window.google);
-      }
-      let checks = 0;
-      const interval = setInterval(() => {
-        checks++;
-        if (window.google?.accounts?.oauth2) {
-          clearInterval(interval);
-          resolve(window.google);
-        } else if (checks > 35) {
-          clearInterval(interval);
-          reject(new Error('Google Identity Services timed out while initializing'));
-        }
-      }, 100);
-      return;
-    }
-    const script = document.createElement('script');
-    script.src = 'https://accounts.google.com/gsi/client';
-    script.async = true;
-    script.defer = true;
-    script.onload = () => {
-      let checks = 0;
-      const interval = setInterval(() => {
-        checks++;
-        if (window.google?.accounts?.oauth2) {
-          clearInterval(interval);
-          resolve(window.google);
-        } else if (checks > 20) {
-          clearInterval(interval);
-          resolve(window.google);
-        }
-      }, 50);
-    };
-    script.onerror = () => reject(new Error('Failed to load Google Identity Services library'));
-    document.head.appendChild(script);
-  });
+// Resolves the exact authorized redirect URI matching Google Cloud Console
+const getAuthorizedRedirectUri = () => {
+  if (typeof window === 'undefined') return '';
+  const origin = window.location.origin;
+  if (origin.includes('watertank.ionode.cloud')) {
+    return 'https://watertank.ionode.cloud/';
+  }
+  return origin;
 };
 
 const AuthModal = ({ isOpen, onClose, initialMode = 'signup', onSuccess }) => {
@@ -80,12 +44,40 @@ const AuthModal = ({ isOpen, onClose, initialMode = 'signup', onSuccess }) => {
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
-  // Pre-load Google Identity Services library on mount
+  // Listen for authentication message from Google OAuth popup window
   useEffect(() => {
-    loadGoogleGsiScript().catch((err) => {
-      console.warn('[Google Identity Services preload]', err.message);
-    });
-  }, []);
+    const handleOAuthMessage = async (event) => {
+      if (event.data?.type === 'GOOGLE_AUTH_TOKEN' && event.data.accessToken) {
+        const accessToken = event.data.accessToken;
+        setGoogleLoading(true);
+        try {
+          const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+            headers: { Authorization: `Bearer ${accessToken}` },
+          });
+          if (!userInfoRes.ok) {
+            throw new Error('Failed to retrieve user profile from Google');
+          }
+          const profile = await userInfoRes.json();
+          if (!profile?.email) {
+            throw new Error('Google did not return a valid email address');
+          }
+          await completeGoogleAuth({
+            email: profile.email,
+            name: profile.name,
+            picture: profile.picture,
+            sub: profile.sub,
+            token: accessToken,
+          });
+        } catch (fetchErr) {
+          setGoogleLoading(false);
+          setErrorMsg(fetchErr.message || 'Failed to retrieve Google profile');
+        }
+      }
+    };
+
+    window.addEventListener('message', handleOAuthMessage);
+    return () => window.removeEventListener('message', handleOAuthMessage);
+  }, [mode, onSuccess, onClose]);
 
   // Form Fields
   const [formData, setFormData] = useState({
@@ -155,7 +147,7 @@ const AuthModal = ({ isOpen, onClose, initialMode = 'signup', onSuccess }) => {
   };
 
   // Direct trigger for official Google OAuth 2.0 native account chooser
-  const handleGoogleSignIn = async () => {
+  const handleGoogleSignIn = () => {
     setErrorMsg('');
     setSuccessMsg('');
 
@@ -167,76 +159,41 @@ const AuthModal = ({ isOpen, onClose, initialMode = 'signup', onSuccess }) => {
     setGoogleLoading(true);
 
     try {
-      await loadGoogleGsiScript();
+      const redirectUri = getAuthorizedRedirectUri();
+      const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${encodeURIComponent(
+        GOOGLE_CLIENT_ID
+      )}&redirect_uri=${encodeURIComponent(
+        redirectUri
+      )}&response_type=token&scope=email%20profile%20openid&prompt=select_account`;
 
-      if (!window.google?.accounts?.oauth2) {
-        throw new Error('Google Identity Services library is not available');
+      const width = 500;
+      const height = 620;
+      const left = window.screenX + (window.outerWidth - width) / 2;
+      const top = window.screenY + (window.outerHeight - height) / 2;
+
+      const popup = window.open(
+        authUrl,
+        'google_oauth_popup',
+        `width=${width},height=${height},left=${left},top=${top},status=no,menubar=no,toolbar=no`
+      );
+
+      if (!popup || popup.closed || typeof popup.closed === 'undefined') {
+        // Popup was blocked by browser -> fallback to direct redirect in same window
+        window.location.href = authUrl;
+        return;
       }
 
-      const tokenClient = window.google.accounts.oauth2.initTokenClient({
-        client_id: GOOGLE_CLIENT_ID,
-        scope: 'email profile openid',
-        callback: async (tokenResponse) => {
-          if (tokenResponse?.error) {
-            setGoogleLoading(false);
-            if (tokenResponse.error === 'access_denied') {
-              // User cancelled or dismissed the Google account chooser
-              return;
-            }
-            const errMsg = tokenResponse.error_description || tokenResponse.error;
-            setErrorMsg(`Google login: ${errMsg}`);
-            return;
-          }
-
-          if (tokenResponse?.access_token) {
-            try {
-              const userInfoRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-                headers: { Authorization: `Bearer ${tokenResponse.access_token}` },
-              });
-              if (!userInfoRes.ok) {
-                throw new Error('Failed to retrieve user profile from Google');
-              }
-              const profile = await userInfoRes.json();
-              if (!profile?.email) {
-                throw new Error('Google did not return a valid email address');
-              }
-
-              await completeGoogleAuth({
-                email: profile.email,
-                name: profile.name,
-                picture: profile.picture,
-                sub: profile.sub,
-                token: tokenResponse.access_token,
-              });
-            } catch (fetchErr) {
-              setGoogleLoading(false);
-              setErrorMsg(fetchErr.message || 'Failed to retrieve Google profile');
-            }
-          } else {
-            setGoogleLoading(false);
-          }
-        },
-        error_callback: (err) => {
+      // Check if popup was closed by user without selecting an account
+      const timer = setInterval(() => {
+        if (popup.closed) {
+          clearInterval(timer);
           setGoogleLoading(false);
-          if (err?.type === 'popup_closed') {
-            // User closed the Google account selection popup without selecting an account
-            return;
-          }
-          if (err?.type === 'popup_failed_to_open') {
-            setErrorMsg('Google Sign-In popup was blocked by your browser. Please allow popups for this site.');
-            return;
-          }
-          console.warn('[Google OAuth error_callback]', err);
-          setErrorMsg('Could not open Google authentication. Please try again.');
-        },
-      });
-
-      // Launch Google's native account chooser with prompt=select_account
-      tokenClient.requestAccessToken({ prompt: 'select_account' });
-    } catch (clientErr) {
-      console.error('[Google Sign-In Initialization Error]', clientErr);
+        }
+      }, 700);
+    } catch (err) {
+      console.error('[Google Sign-In Error]', err);
       setGoogleLoading(false);
-      setErrorMsg(clientErr.message || 'Failed to initialize Google Sign-In');
+      setErrorMsg(err.message || 'Failed to open Google Sign-In');
     }
   };
 

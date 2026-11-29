@@ -122,6 +122,20 @@ function App() {
       const params = new URLSearchParams(hash);
       const accessToken = params.get('access_token');
       if (accessToken) {
+        // If this window was opened as a popup by AuthModal, notify the opener window and close
+        if (window.opener && !window.opener.closed) {
+          try {
+            window.opener.postMessage(
+              { type: 'GOOGLE_AUTH_TOKEN', accessToken },
+              '*'
+            );
+            window.close();
+            return;
+          } catch (e) {
+            console.warn('[Google OAuth popup postMessage error]', e);
+          }
+        }
+
         fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
           headers: { Authorization: `Bearer ${accessToken}` },
         })
